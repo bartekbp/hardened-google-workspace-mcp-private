@@ -365,23 +365,18 @@ def get_credential_store() -> CredentialStore:
     """
     Get the global credential store instance.
 
-    CW-MODIFIED: macOS-only with Keychain storage for security.
+    Uses Keychain on macOS, falls back to local directory storage on Linux.
 
     Returns:
         Configured credential store instance
-
-    Raises:
-        RuntimeError: If not running on macOS
     """
     global _credential_store
 
     if _credential_store is None:
-        if platform.system() != "Darwin":
-            raise RuntimeError(
-                "This MCP server only supports macOS. "
-                "Credential storage requires macOS Keychain."
-            )
-        _credential_store = KeychainCredentialStore()
+        if platform.system() == "Darwin":
+            _credential_store = KeychainCredentialStore()
+        else:
+            _credential_store = LocalDirectoryCredentialStore()
         logger.info(f"Initialized credential store: {type(_credential_store).__name__}")
 
     return _credential_store

@@ -7,7 +7,9 @@ session context management and credential conversion functionality.
 """
 
 import contextvars
+import json
 import logging
+import os
 from typing import Dict, Optional, Any, Tuple
 from threading import RLock
 from datetime import datetime, timedelta, timezone
@@ -200,6 +202,65 @@ class OAuth21SessionStore:
         self._oauth_states: Dict[str, Dict[str, Any]] = {}
         self._lock = RLock()
 
+    @staticmethod
+    def _get_state_file_path() -> str:
+        """Get path to shared file-based OAuth state store."""
+        creds_dir = os.getenv("GOOGLE_MCP_CREDENTIALS_DIR")
+        if not creds_dir:
+            home = os.path.expanduser("~")
+            if home and home != "~":
+                creds_dir = os.path.join(home, ".google_workspace_mcp", "credentials")
+            else:
+                creds_dir = os.path.join(os.getcwd(), ".credentials")
+        os.makedirs(creds_dir, exist_ok=True)
+        return os.path.join(creds_dir, "_oauth_states.json")
+
+    def _load_file_states(self) -> Dict[str, Dict[str, Any]]:
+        """Load OAuth states from shared file."""
+        path = self._get_state_file_path()
+        try:
+            if os.path.exists(path):
+                with open(path, "r") as f:
+                    raw = json.load(f)
+                # Deserialize datetime strings back to datetime objects
+                states = {}
+                now = datetime.now(timezone.utc)
+                for state, data in raw.items():
+                    expires_at = datetime.fromisoformat(data["expires_at"])
+                    if expires_at > now:
+                        states[state] = {
+                            "session_id": data.get("session_id"),
+                            "expires_at": expires_at,
+                            "created_at": datetime.fromisoformat(data["created_at"]),
+                        }
+                return states
+        except (json.JSONDecodeError, KeyError, ValueError) as e:
+            logger.debug("Could not load file-based OAuth states: %s", e)
+        return {}
+
+    def _save_file_states(self, states: Dict[str, Dict[str, Any]]) -> None:
+        """Save OAuth states to shared file."""
+        path = self._get_state_file_path()
+        try:
+            raw = {}
+            for state, data in states.items():
+                raw[state] = {
+                    "session_id": data.get("session_id"),
+                    "expires_at": data["expires_at"].isoformat(),
+                    "created_at": data["created_at"].isoformat(),
+                }
+            with open(path, "w") as f:
+                json.dump(raw, f)
+        except (IOError, TypeError) as e:
+            logger.debug("Could not save file-based OAuth states: %s", e)
+
+    def _consume_file_state(self, state: str) -> None:
+        """Remove a single state from the file store."""
+        file_states = self._load_file_states()
+        if state in file_states:
+            del file_states[state]
+            self._save_file_states(file_states)
+
     def _cleanup_expired_oauth_states_locked(self):
         """Remove expired OAuth state entries. Caller must hold lock."""
         now = datetime.now(timezone.utc)
@@ -231,16 +292,22 @@ class OAuth21SessionStore:
             self._cleanup_expired_oauth_states_locked()
             now = datetime.now(timezone.utc)
             expiry = now + timedelta(seconds=expires_in_seconds)
-            self._oauth_states[state] = {
+            state_data = {
                 "session_id": session_id,
                 "expires_at": expiry,
                 "created_at": now,
             }
+            self._oauth_states[state] = state_data
             logger.debug(
                 "Stored OAuth state %s (expires at %s)",
                 state[:8] if len(state) > 8 else state,
                 expiry.isoformat(),
             )
+
+            # Also persist to file for cross-process sharing (stdio mcp-cli)
+            file_states = self._load_file_states()
+            file_states[state] = state_data
+            self._save_file_states(file_states)
 
     def validate_and_consume_oauth_state(
         self,
@@ -267,6 +334,16 @@ class OAuth21SessionStore:
             self._cleanup_expired_oauth_states_locked()
             state_info = self._oauth_states.get(state)
 
+            # If not found in memory, check file-based store (cross-process)
+            if not state_info:
+                file_states = self._load_file_states()
+                state_info = file_states.get(state)
+                if state_info:
+                    logger.info(
+                        "Found OAuth state %s in file store (cross-process)",
+                        state[:8] if len(state) > 8 else state,
+                    )
+
             if not state_info:
                 logger.error(
                     "SECURITY: OAuth callback received unknown or expired state"
@@ -276,7 +353,8 @@ class OAuth21SessionStore:
             bound_session = state_info.get("session_id")
             if bound_session and session_id and bound_session != session_id:
                 # Consume the state to prevent replay attempts
-                del self._oauth_states[state]
+                self._oauth_states.pop(state, None)
+                self._consume_file_state(state)
                 logger.error(
                     "SECURITY: OAuth state session mismatch (expected %s, got %s)",
                     bound_session,
@@ -285,7 +363,8 @@ class OAuth21SessionStore:
                 raise ValueError("OAuth state does not match the initiating session")
 
             # State is valid – consume it to prevent reuse
-            del self._oauth_states[state]
+            self._oauth_states.pop(state, None)
+            self._consume_file_state(state)
             logger.debug(
                 "Validated OAuth state %s",
                 state[:8] if len(state) > 8 else state,
