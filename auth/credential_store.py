@@ -201,7 +201,7 @@ class LocalDirectoryCredentialStore(CredentialStore):
         users = []
         try:
             for filename in os.listdir(self.base_dir):
-                if filename.endswith(".json"):
+                if filename.endswith(".json") and "@" in filename:
                     user_email = filename[:-5]  # Remove .json extension
                     users.append(user_email)
             logger.debug(

@@ -557,7 +557,7 @@ def get_credentials(
                 )
 
                 # Check scopes
-                if not all(scope in credentials.scopes for scope in required_scopes):
+                if credentials.scopes is None or not all(scope in credentials.scopes for scope in required_scopes):
                     logger.warning(
                         f"[get_credentials] OAuth 2.1 credentials lack required scopes. Need: {required_scopes}, Have: {credentials.scopes}"
                     )
@@ -669,7 +669,7 @@ def get_credentials(
         f"[get_credentials] Credentials found. Scopes: {credentials.scopes}, Valid: {credentials.valid}, Expired: {credentials.expired}"
     )
 
-    if not all(scope in credentials.scopes for scope in required_scopes):
+    if credentials.scopes is None or not all(scope in credentials.scopes for scope in required_scopes):
         logger.warning(
             f"[get_credentials] Credentials lack required scopes. Need: {required_scopes}, Have: {credentials.scopes}. User: '{user_google_email}', Session: '{session_id}'"
         )
