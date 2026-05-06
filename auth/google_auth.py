@@ -5,6 +5,7 @@ import json
 import jwt
 import logging
 import os
+from datetime import datetime, timezone
 
 from typing import List, Optional, Tuple, Dict, Any
 from urllib.parse import parse_qs, urlparse
@@ -34,6 +35,63 @@ except ImportError:
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def _describe_credentials(credentials: Credentials) -> str:
+    """Compact one-line credential summary for logs (no token material)."""
+    expiry = credentials.expiry
+    seconds_to_expiry = "NA"
+    if expiry:
+        # credentials.expiry is naive UTC per google-auth convention
+        seconds_to_expiry = f"{(expiry - datetime.utcnow()).total_seconds():.0f}"
+    scopes = credentials.scopes or []
+    expiry_str = expiry.isoformat() if expiry else "None"
+    return (
+        f"valid={credentials.valid} expired={credentials.expired} "
+        f"has_refresh_token={credentials.refresh_token is not None} "
+        f"expiry={expiry_str} seconds_to_expiry={seconds_to_expiry} "
+        f"scope_count={len(scopes)}"
+    )
+
+
+def _refresh_without_scope_request(credentials: Credentials) -> None:
+    """Refresh credentials without sending the scope parameter.
+
+    Google's token endpoint rejects refresh requests with invalid_scope when
+    the credentials' stored scopes drift from what was originally granted
+    (e.g. after consent screen edits). Refreshing without `scope` makes Google
+    return the originally-granted scopes, avoiding spurious re-auth prompts.
+    The granted scope list is preserved on the credentials object across the call.
+    """
+    granted_scopes = credentials.scopes
+    granted_count = len(granted_scopes) if granted_scopes else 0
+    logger.debug(
+        f"[refresh] Pre-refresh state: {_describe_credentials(credentials)} "
+        f"granted_scopes_count={granted_count}"
+    )
+    credentials._scopes = None
+    try:
+        credentials.refresh(Request())
+        post_count = len(credentials.scopes) if credentials.scopes else 0
+        logger.info(
+            f"[refresh] outcome=success "
+            f"granted_count={granted_count} post_scopes_returned={post_count} "
+            f"new_expiry={credentials.expiry.isoformat() if credentials.expiry else 'None'}"
+        )
+    except RefreshError as e:
+        # Google's RefreshError typically carries (msg, {error, error_description, ...})
+        detail = e.args[1] if len(e.args) > 1 else {}
+        google_error = detail.get("error") or "unknown"
+        logger.warning(
+            f"[refresh] outcome={google_error} "
+            f"description={detail.get('error_description')} "
+            f"granted_scopes_count={granted_count} "
+            f"creds_state={_describe_credentials(credentials)}"
+        )
+        raise
+    finally:
+        if not credentials.scopes:
+            credentials._scopes = granted_scopes
 
 
 # Constants
@@ -95,12 +153,15 @@ def _find_any_credentials(
         credentials = store.get_credential(first_user)
         if credentials:
             logger.info(
-                f"[single-user] Found credentials for {first_user} via credential store"
+                f"[single-user] Found credentials for {first_user} via credential store. "
+                f"total_users={len(users)} chosen={first_user} "
+                f"state: {_describe_credentials(credentials)}"
             )
             return credentials
         else:
             logger.warning(
-                f"[single-user] Could not load credentials for {first_user} via credential store"
+                f"[single-user] Could not load credentials for {first_user} via credential store. "
+                f"total_users={len(users)}"
             )
 
     except Exception as e:
@@ -575,7 +636,7 @@ def get_credentials(
                 elif credentials.expired and credentials.refresh_token:
                     # Try to refresh
                     try:
-                        credentials.refresh(Request())
+                        _refresh_without_scope_request(credentials)
                         logger.info(
                             f"[get_credentials] Refreshed OAuth 2.1 credentials for session {session_id}"
                         )
@@ -641,8 +702,9 @@ def get_credentials(
         if session_id:
             credentials = load_credentials_from_session(session_id)
             if credentials:
-                logger.debug(
-                    f"[get_credentials] Loaded credentials from session for session_id '{session_id}'."
+                logger.info(
+                    f"[get_credentials] source=session session_id='{session_id}' "
+                    f"state: {_describe_credentials(credentials)}"
                 )
 
         if not credentials and user_google_email:
@@ -652,6 +714,11 @@ def get_credentials(
                 )
                 store = get_credential_store()
                 credentials = store.get_credential(user_google_email)
+                if credentials:
+                    logger.info(
+                        f"[get_credentials] source=file user='{user_google_email}' "
+                        f"state: {_describe_credentials(credentials)}"
+                    )
             else:
                 logger.debug(
                     f"[get_credentials] No session credentials, skipping file store in stateless mode for user_google_email '{user_google_email}'."
@@ -676,8 +743,13 @@ def get_credentials(
     )
 
     if credentials.scopes is None or not all(scope in credentials.scopes for scope in required_scopes):
+        have = set(credentials.scopes or [])
+        need = set(required_scopes or [])
+        missing = sorted(need - have)
         logger.warning(
-            f"[get_credentials] Credentials lack required scopes. Need: {required_scopes}, Have: {credentials.scopes}. User: '{user_google_email}', Session: '{session_id}'"
+            f"[get_credentials] Credentials lack required scopes. "
+            f"missing={missing} have_count={len(have)} need_count={len(need)}. "
+            f"User: '{user_google_email}', Session: '{session_id}'"
         )
         return None  # Re-authentication needed for scopes
 
@@ -692,14 +764,16 @@ def get_credentials(
         return credentials
     elif credentials.expired and credentials.refresh_token:
         logger.info(
-            f"[get_credentials] Credentials expired. Attempting refresh. User: '{user_google_email}', Session: '{session_id}'"
+            f"[get_credentials] Credentials expired. Attempting refresh. "
+            f"User: '{user_google_email}', Session: '{session_id}', "
+            f"state: {_describe_credentials(credentials)}"
         )
         try:
             logger.debug(
                 "[get_credentials] Refreshing token using embedded client credentials"
             )
             # client_config = load_client_secrets(client_secrets_path) # Not strictly needed if creds have client_id/secret
-            credentials.refresh(Request())
+            _refresh_without_scope_request(credentials)
             logger.info(
                 f"[get_credentials] Credentials refreshed successfully. User: '{user_google_email}', Session: '{session_id}'"
             )
@@ -709,6 +783,11 @@ def get_credentials(
                 if not is_stateless_mode():
                     credential_store = get_credential_store()
                     credential_store.store_credential(user_google_email, credentials)
+                    logger.info(
+                        f"[get_credentials] Saved refreshed credentials. "
+                        f"destination=file user='{user_google_email}' "
+                        f"scope_count={len(credentials.scopes or [])}"
+                    )
                 else:
                     logger.info(
                         f"Skipping credential file save in stateless mode for {user_google_email}"
@@ -728,13 +807,23 @@ def get_credentials(
                     mcp_session_id=session_id,
                     issuer="https://accounts.google.com",  # Add issuer for Google tokens
                 )
+                logger.info(
+                    f"[get_credentials] Saved refreshed credentials. "
+                    f"destination=oauth21_session_store user='{user_google_email}' "
+                    f"session_id='{session_id}' scope_count={len(credentials.scopes or [])}"
+                )
 
             if session_id:  # Update session cache if it was the source or is active
                 save_credentials_to_session(session_id, credentials)
             return credentials
         except RefreshError as e:
+            detail = e.args[1] if len(e.args) > 1 else {}
             logger.warning(
-                f"[get_credentials] RefreshError - token expired/revoked: {e}. User: '{user_google_email}', Session: '{session_id}'"
+                f"[get_credentials] RefreshError. "
+                f"google_error={detail.get('error')} "
+                f"google_error_description={detail.get('error_description')} "
+                f"raw={e}. User: '{user_google_email}', Session: '{session_id}', "
+                f"state: {_describe_credentials(credentials)}"
             )
             # For RefreshError, we should return None to trigger reauthentication
             return None

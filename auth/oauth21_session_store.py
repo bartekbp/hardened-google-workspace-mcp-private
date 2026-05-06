@@ -298,10 +298,12 @@ class OAuth21SessionStore:
                 "created_at": now,
             }
             self._oauth_states[state] = state_data
-            logger.debug(
-                "Stored OAuth state %s (expires at %s)",
+            logger.info(
+                "Stored OAuth state %s ttl_seconds=%d expires_at=%s session_id=%s",
                 state[:8] if len(state) > 8 else state,
+                expires_in_seconds,
                 expiry.isoformat(),
+                session_id,
             )
 
             # Also persist to file for cross-process sharing (stdio mcp-cli)
@@ -330,7 +332,11 @@ class OAuth21SessionStore:
         if not state:
             raise ValueError("Missing OAuth state parameter")
 
+        state_prefix = state[:8] if len(state) > 8 else state
         with self._lock:
+            # Snapshot pre-cleanup so we can distinguish "expired" from "never existed"
+            now = datetime.now(timezone.utc)
+            pre_cleanup_info = self._oauth_states.get(state)
             self._cleanup_expired_oauth_states_locked()
             state_info = self._oauth_states.get(state)
 
@@ -341,13 +347,28 @@ class OAuth21SessionStore:
                 if state_info:
                     logger.info(
                         "Found OAuth state %s in file store (cross-process)",
-                        state[:8] if len(state) > 8 else state,
+                        state_prefix,
                     )
 
             if not state_info:
-                logger.error(
-                    "SECURITY: OAuth callback received unknown or expired state"
-                )
+                if pre_cleanup_info and pre_cleanup_info.get("expires_at"):
+                    age_seconds = (
+                        now - pre_cleanup_info.get("created_at", now)
+                    ).total_seconds()
+                    expired_by = (
+                        now - pre_cleanup_info["expires_at"]
+                    ).total_seconds()
+                    logger.warning(
+                        "OAuth state %s expired (age=%.0fs, expired_by=%.0fs)",
+                        state_prefix,
+                        age_seconds,
+                        expired_by,
+                    )
+                else:
+                    logger.error(
+                        "SECURITY: OAuth callback received unknown state %s",
+                        state_prefix,
+                    )
                 raise ValueError("Invalid or expired OAuth state parameter")
 
             bound_session = state_info.get("session_id")
