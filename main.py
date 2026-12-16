@@ -91,7 +91,7 @@ def main():
         help="Run in single-user mode - bypass session mapping and use any credentials from the credentials directory",
     )
     # CW-MODIFIED: Restricted to only approved services for security
-    # Removed: chat, tasks, search to reduce attack surface
+    # Removed: chat, search to reduce attack surface
     parser.add_argument(
         "--tools",
         nargs="*",
@@ -103,6 +103,7 @@ def main():
             "sheets",
             "forms",
             "slides",
+            "tasks",
         ],
         help="Specify which tools to register. If not provided, all approved tools are registered.",
     )
@@ -172,7 +173,7 @@ def main():
     safe_print("")
 
     # CW-MODIFIED: Only approved services for security
-    # Removed: chat, tasks, search to reduce attack surface
+    # Removed: chat, search to reduce attack surface
     tool_imports = {
         "gmail": lambda: import_module("gmail.gmail_tools"),
         "drive": lambda: import_module("gdrive.drive_tools"),
@@ -181,6 +182,7 @@ def main():
         "sheets": lambda: import_module("gsheets.sheets_tools"),
         "forms": lambda: import_module("gforms.forms_tools"),
         "slides": lambda: import_module("gslides.slides_tools"),
+        "tasks": lambda: import_module("gtasks.tasks_tools"),
     }
 
     tool_icons = {
@@ -191,6 +193,7 @@ def main():
         "sheets": "📊",
         "forms": "📝",
         "slides": "🎬",
+        "tasks": "✅",
     }
 
     # Determine which tools to import based on arguments

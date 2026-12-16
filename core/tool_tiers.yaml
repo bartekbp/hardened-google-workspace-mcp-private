@@ -96,7 +96,6 @@ sheets:
     - resolve_spreadsheet_comment
 
 # chat: REMOVED FOR SECURITY - service disabled entirely
-# tasks: REMOVED FOR SECURITY - service disabled entirely
 # search: REMOVED FOR SECURITY - service disabled entirely
 
 forms:
@@ -122,3 +121,20 @@ slides:
     - create_presentation_comment
     - reply_to_presentation_comment
     - resolve_presentation_comment
+
+tasks:
+  core:
+    - get_task
+    - list_tasks
+    - create_task
+    - update_task
+  extended:
+    - delete_task
+  complete:
+    - list_task_lists
+    - get_task_list
+    - create_task_list
+    - update_task_list
+    - delete_task_list
+    - move_task
+    - clear_completed_tasks

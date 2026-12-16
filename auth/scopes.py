@@ -101,7 +101,7 @@ TASKS_SCOPES = [TASKS_SCOPE, TASKS_READONLY_SCOPE]
 CUSTOM_SEARCH_SCOPES = [CUSTOM_SEARCH_SCOPE]
 
 # CW-MODIFIED: Only approved services for security
-# Removed: chat, tasks, search to reduce attack surface
+# Removed: chat, search to reduce attack surface
 TOOL_SCOPES_MAP = {
     "gmail": GMAIL_SCOPES,
     "drive": DRIVE_SCOPES,
@@ -110,6 +110,7 @@ TOOL_SCOPES_MAP = {
     "sheets": SHEETS_SCOPES,
     "forms": FORMS_SCOPES,
     "slides": SLIDES_SCOPES,
+    "tasks": TASKS_SCOPES,
 }
 
 
